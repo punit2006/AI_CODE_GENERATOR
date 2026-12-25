@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import streamlit as st
 
 import config
@@ -89,28 +92,72 @@ def _render_attempts(result: AgentResult) -> None:
                 )
 
 
+def _render_eval_dashboard() -> None:
+    st.subheader("Evaluation Benchmark Dashboard")
+    results_path = Path("evals/results.json")
+    if not results_path.exists():
+        st.info(
+            "No recorded evaluation run found at `evals/results.json`. "
+            "Run the CLI runner with `GROQ_API_KEY` and `E2B_API_KEY` set:\n\n"
+            "```bash\npython -m evals.runner\n```"
+        )
+        return
+
+    try:
+        report = json.loads(results_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        st.error(f"Could not read `evals/results.json`: {exc}")
+        return
+
+    st.caption(f"Generated at (UTC): `{report.get('generated_at_utc', 'unknown')}`")
+    summaries = report.get("summaries", [])
+    if summaries:
+        cols = st.columns(len(summaries))
+        for col, summary in zip(cols, summaries):
+            with col:
+                st.markdown(f"**{summary['model']}**")
+                st.metric("First-Try Pass Rate", f"{summary['first_try_pass_rate']:.1%}")
+                st.metric("After-Repair Pass Rate", f"{summary['pass_rate_after_repair']:.1%}")
+                st.metric("Avg Latency", f"{summary['avg_latency_ms']:.0f} ms")
+                st.metric("Total Tokens", f"{summary['total_tokens']:,}")
+                if summary.get("not_verified_problems", 0) > 0:
+                    st.warning(f"Not verified: {summary['not_verified_problems']}")
+
+    per_problem = report.get("results", [])
+    if per_problem:
+        st.subheader("Per-Problem Results")
+        st.dataframe(per_problem, use_container_width=True)
+
+
 with st.sidebar:
     st.subheader("Session Quota")
     st.write(f"Runs used: **{st.session_state.run_count} / {config.MAX_RUNS_PER_SESSION}**")
 
 groq_api_key = config.get_groq_api_key()
 
-task = st.text_area(
-    "Enter your coding task:",
-    key="task_input",
-    max_chars=config.MAX_TASK_CHARS,
-)
-language = st.text_input(
-    "Enter the programming language:",
-    key="language_input",
-    max_chars=config.MAX_LANGUAGE_CHARS,
-)
+tab_agent, tab_evals = st.tabs(["Code Agent", "Eval Dashboard"])
 
-if not groq_api_key:
-    st.error(
-        "GROQ_API_KEY not found. Set it in `.env`, environment variables, or Streamlit secrets."
+with tab_evals:
+    _render_eval_dashboard()
+
+def _render_code_agent_tab(groq_api_key: str | None) -> None:
+    task = st.text_area(
+        "Enter your coding task:",
+        key="task_input",
+        max_chars=config.MAX_TASK_CHARS,
     )
-else:
+    language = st.text_input(
+        "Enter the programming language:",
+        key="language_input",
+        max_chars=config.MAX_LANGUAGE_CHARS,
+    )
+
+    if not groq_api_key:
+        st.error(
+            "GROQ_API_KEY not found. Set it in `.env`, environment variables, or Streamlit secrets."
+        )
+        return
+
     if st.button("Generate Code", key="generate_initial_code_button"):
         ok_task, err_task = config.validate_input_length(
             task, config.MAX_TASK_CHARS, "Task"
@@ -254,3 +301,7 @@ else:
                 language=st.session_state.language.lower(),
             )
             st.write("Exiting... Have a productive coding session!")
+
+
+with tab_agent:
+    _render_code_agent_tab(groq_api_key)

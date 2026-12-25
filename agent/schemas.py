@@ -28,6 +28,10 @@ class AttemptRecord(BaseModel):
     explanation: str = ""
     assumptions: str = ""
     verification: ExecutionResult
+    latency_ms: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
 
 
 class AgentResult(BaseModel):

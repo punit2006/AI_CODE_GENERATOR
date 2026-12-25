@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Any, Callable, TypedDict
 
 from langchain_core.output_parsers import StrOutputParser
@@ -31,6 +32,10 @@ class AgentState(TypedDict, total=False):
     retry_count: int
     max_retries: int
     model_used: str
+    latency_ms: float
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
     status: str
     attempts: list[AttemptRecord]
 
@@ -91,22 +96,41 @@ def _default_llm_factory(api_key: str) -> LLMFactory:
     return _create
 
 
+def _extract_token_usage(ai_msg: Any) -> tuple[int, int, int]:
+    """Extract (input_tokens, output_tokens, total_tokens) from a LangChain AIMessage."""
+    usage = getattr(ai_msg, "usage_metadata", None) or {}
+    if isinstance(usage, dict) and usage:
+        inp = int(usage.get("input_tokens", 0) or 0)
+        out = int(usage.get("output_tokens", 0) or 0)
+        tot = int(usage.get("total_tokens", inp + out) or (inp + out))
+        return inp, out, tot
+    resp_meta = getattr(ai_msg, "response_metadata", None) or {}
+    token_usage = resp_meta.get("token_usage") or {}
+    if isinstance(token_usage, dict) and token_usage:
+        inp = int(token_usage.get("prompt_tokens", 0) or 0)
+        out = int(token_usage.get("completion_tokens", 0) or 0)
+        tot = int(token_usage.get("total_tokens", inp + out) or (inp + out))
+        return inp, out, tot
+    return 0, 0, 0
+
+
 def build_coding_graph(
     llm_factory: LLMFactory,
     verifier_fn: VerifierFn | None = None,
+    model_name: str = config.SMALL_MODEL,
 ):
     """Build and compile the LangGraph self-correcting generate->verify->repair graph."""
     verifier = verifier_fn or default_unverified_verifier
-    parser = StrOutputParser()
 
     def generate_node(state: AgentState) -> dict[str, Any]:
-        model_name = config.SMALL_MODEL
-        llm = llm_factory(model_name)
+        active_model = state.get("model_used") or model_name
+        llm = llm_factory(active_model)
         is_repair = bool(state.get("error_feedback"))
 
+        t0 = time.perf_counter()
         if is_repair:
-            chain = REPAIR_PROMPT | llm | parser
-            raw = chain.invoke(
+            chain = REPAIR_PROMPT | llm
+            ai_msg = chain.invoke(
                 {
                     "task": state["task"],
                     "language": state["language"],
@@ -116,13 +140,16 @@ def build_coding_graph(
                 }
             )
         else:
-            chain = CODE_GEN_PROMPT | llm | parser
-            raw = chain.invoke(
+            chain = CODE_GEN_PROMPT | llm
+            ai_msg = chain.invoke(
                 {
                     "task": state["task"],
                     "language": state["language"],
                 }
             )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        inp_tok, out_tok, tot_tok = _extract_token_usage(ai_msg)
+        raw = getattr(ai_msg, "content", str(ai_msg))
 
         parsed = parse_sections(raw)
         return {
@@ -130,7 +157,11 @@ def build_coding_graph(
             "tests": parsed["tests"],
             "explanation": parsed["explanation"],
             "assumptions": parsed["assumptions"],
-            "model_used": model_name,
+            "model_used": active_model,
+            "latency_ms": elapsed_ms,
+            "input_tokens": inp_tok,
+            "output_tokens": out_tok,
+            "total_tokens": tot_tok,
         }
 
     def verify_node(state: AgentState) -> dict[str, Any]:
@@ -154,6 +185,10 @@ def build_coding_graph(
                 explanation=state.get("explanation", ""),
                 assumptions=state.get("assumptions", ""),
                 verification=verification,
+                latency_ms=float(state.get("latency_ms", 0.0)),
+                input_tokens=int(state.get("input_tokens", 0)),
+                output_tokens=int(state.get("output_tokens", 0)),
+                total_tokens=int(state.get("total_tokens", 0)),
             )
         )
 
@@ -200,13 +235,18 @@ def run_coding_agent(
     llm_factory: LLMFactory | None = None,
     verifier_fn: VerifierFn | None = None,
     e2b_api_key: str | None = None,
+    model_name: str = config.SMALL_MODEL,
 ) -> AgentResult:
     """Run the self-correcting coding agent and return structured attempt history."""
     factory = llm_factory or _default_llm_factory(api_key)
     resolved_verifier = verifier_fn or (
         lambda code, tests: run_in_e2b_sandbox(code, tests, e2b_api_key=e2b_api_key)
     )
-    app = build_coding_graph(llm_factory=factory, verifier_fn=resolved_verifier)
+    app = build_coding_graph(
+        llm_factory=factory,
+        verifier_fn=resolved_verifier,
+        model_name=model_name,
+    )
 
     final_state = app.invoke(
         {
@@ -214,6 +254,7 @@ def run_coding_agent(
             "language": language,
             "retry_count": 0,
             "max_retries": max_retries,
+            "model_used": model_name,
             "attempts": [],
         }
     )
