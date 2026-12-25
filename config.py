@@ -22,6 +22,21 @@ MAX_RETRIES: int = 3
 MAX_RUNS_PER_SESSION: int = 20
 SANDBOX_TIMEOUT_SECONDS: int = 15
 
+# Codebase chat limits
+MAX_ZIP_BYTES: int = 5 * 1024 * 1024
+MAX_UNCOMPRESSED_BYTES: int = 10 * 1024 * 1024
+MAX_ZIP_FILES: int = 200
+MAX_CHAT_QUESTION_CHARS: int = 1500
+ALLOWED_CODE_EXTENSIONS: tuple[str, ...] = (
+    ".py",
+    ".md",
+    ".txt",
+    ".toml",
+    ".yaml",
+    ".yml",
+    ".json",
+)
+
 
 @dataclass(frozen=True)
 class ModelConfig:

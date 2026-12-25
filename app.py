@@ -10,6 +10,8 @@ import streamlit as st
 import config
 from agent.graph import generate_suggestions, run_coding_agent
 from agent.schemas import AgentResult
+from codebase_chat.chunker import ZipLoadResult, load_chunks_from_zip
+from codebase_chat.retriever import answer_codebase_question
 
 st.set_page_config(page_title="AI Code Generator", page_icon="💻", layout="wide")
 st.title("Groq-Powered Self-Correcting Code Agent")
@@ -135,7 +137,94 @@ with st.sidebar:
 
 groq_api_key = config.get_groq_api_key()
 
-tab_agent, tab_evals = st.tabs(["Code Agent", "Eval Dashboard"])
+def _render_codebase_chat_tab(groq_api_key: str | None) -> None:
+    st.subheader("Codebase Chat (Upload Zip)")
+    st.caption(
+        f"Max zip size: {config.MAX_ZIP_BYTES // (1024 * 1024)} MB | "
+        f"Allowed types: {', '.join(config.ALLOWED_CODE_EXTENSIONS)} | "
+        "Secret files are automatically skipped."
+    )
+
+    uploaded = st.file_uploader("Upload a repository .zip", type=["zip"], key="zip_upload")
+    if uploaded is not None:
+        raw_bytes = uploaded.getvalue()
+        if len(raw_bytes) > config.MAX_ZIP_BYTES:
+            st.error(
+                f"Uploaded zip exceeds {config.MAX_ZIP_BYTES // (1024 * 1024)} MB limit."
+            )
+        elif (
+            st.session_state.get("codebase_zip_name") != uploaded.name
+            or st.session_state.get("codebase_zip_size") != len(raw_bytes)
+        ):
+            try:
+                load_res = load_chunks_from_zip(raw_bytes)
+                st.session_state.codebase_index = load_res
+                st.session_state.codebase_zip_name = uploaded.name
+                st.session_state.codebase_zip_size = len(raw_bytes)
+            except Exception as exc:
+                st.error(f"Failed to index zip: {exc}")
+
+    index: ZipLoadResult | None = st.session_state.get("codebase_index")
+    if index is None:
+        st.info("Upload a `.zip` archive of your project to ask questions about it.")
+        return
+
+    st.success(
+        f"Indexed **{len(index.indexed_files)}** files into **{len(index.chunks)}** chunks "
+        f"(skipped {len(index.skipped_files)} secret/unsupported files)."
+    )
+    with st.expander("Indexed & Skipped Files"):
+        st.write("**Indexed:**", index.indexed_files)
+        if index.skipped_files:
+            st.write("**Skipped:**", index.skipped_files)
+
+    if not groq_api_key:
+        st.error("GROQ_API_KEY is required to ask questions.")
+        return
+
+    question = st.text_area(
+        "Ask a question about this codebase:",
+        key="codebase_question_input",
+        max_chars=config.MAX_CHAT_QUESTION_CHARS,
+    )
+    if st.button("Ask Codebase", key="ask_codebase_btn"):
+        ok_q, err_q = config.validate_input_length(
+            question, config.MAX_CHAT_QUESTION_CHARS, "Question"
+        )
+        if not ok_q:
+            st.warning(err_q)
+        elif _can_run():
+            with st.spinner("Retrieving relevant chunks and answering..."):
+                st.session_state.run_count += 1
+                answer, used_chunks = answer_codebase_question(
+                    question=question,
+                    chunks=index.chunks,
+                    api_key=groq_api_key,
+                )
+                st.session_state.codebase_answer = answer
+                st.session_state.codebase_used_chunks = used_chunks
+
+    if "codebase_answer" in st.session_state:
+        st.markdown("### Answer")
+        st.write(st.session_state.codebase_answer)
+        used = st.session_state.get("codebase_used_chunks", [])
+        if used:
+            st.markdown("### Files & Chunks Used")
+            for chunk in used:
+                label = (
+                    f"`{chunk.file_path}` — `{chunk.symbol_name}` "
+                    f"(lines {chunk.start_line}-{chunk.end_line})"
+                )
+                with st.expander(label):
+                    st.code(chunk.content, language="python" if chunk.file_path.endswith(".py") else "text")
+
+
+tab_agent, tab_chat, tab_evals = st.tabs(
+    ["Code Agent", "Codebase Chat", "Eval Dashboard"]
+)
+
+with tab_chat:
+    _render_codebase_chat_tab(groq_api_key)
 
 with tab_evals:
     _render_eval_dashboard()
