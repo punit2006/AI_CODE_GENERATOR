@@ -31,7 +31,9 @@ if __name__ == "__main__":
     if _suite.countTestCases() > 0:
         _res = _unittest.TextTestRunner(verbosity=2).run(_suite)
         if not _res.wasSuccessful():
-            raise SystemExit(1)
+            raise AssertionError(
+                f"unittest failed: {len(_res.failures)} failures, {len(_res.errors)} errors"
+            )
 """
 
 
@@ -89,12 +91,20 @@ def run_in_e2b_sandbox(
     script = build_python_test_script(code, tests)
 
     try:
-        with sandbox_cls.create(
+        sandbox_cm = sandbox_cls.create(
             timeout=timeout_seconds,
             envs={},
             allow_internet_access=False,
             api_key=api_key,
-        ) as sandbox:
+        )
+    except Exception as exc:
+        return ExecutionResult(
+            status="not_verified",
+            error_summary=f"E2B sandbox unavailable ({type(exc).__name__}).",
+        )
+
+    try:
+        with sandbox_cm as sandbox:
             execution = sandbox.run_code(
                 script,
                 language="python",
@@ -103,6 +113,12 @@ def run_in_e2b_sandbox(
                 request_timeout=float(timeout_seconds + 5),
             )
     except Exception as exc:
+        if "timeout" in type(exc).__name__.lower():
+            return ExecutionResult(
+                status="failed",
+                stderr=f"Execution timed out after {timeout_seconds}s ({type(exc).__name__}).",
+                error_summary=f"TimeoutError: exceeded {timeout_seconds}s limit",
+            )
         return ExecutionResult(
             status="not_verified",
             error_summary=f"E2B sandbox unavailable ({type(exc).__name__}).",

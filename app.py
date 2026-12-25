@@ -169,8 +169,11 @@ def _render_eval_dashboard() -> None:
                 st.metric("After-Repair Pass Rate", f"{summary['pass_rate_after_repair']:.1%}")
                 st.metric("Avg Latency", f"{summary['avg_latency_ms']:.0f} ms")
                 st.metric("Total Tokens", f"{summary['total_tokens']:,}")
-                if summary.get("not_verified_problems", 0) > 0:
-                    st.warning(f"Not verified: {summary['not_verified_problems']}")
+                st.caption(
+                    f"Verified: {summary.get('verified_problems', 0)}/{summary.get('total_problems', 0)} | "
+                    f"Not verified: {summary.get('not_verified_problems', 0)} | "
+                    f"API errors: {summary.get('api_error_problems', 0)}"
+                )
 
     per_problem = report.get("results", [])
     if per_problem:

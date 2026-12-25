@@ -9,23 +9,11 @@ CODE_GEN_PROMPT = ChatPromptTemplate.from_template(
 
 **Task:** {task}
 
-Respond using EXACTLY these four markdown section headers:
-
-### CODE
-```{language}
-# Your clean, well-commented implementation here
-```
-
-### TESTS
-```{language}
-# Self-contained unit tests (for Python, write assert statements or pytest functions that import/call the code above)
-```
-
-### EXPLANATION
-Short explanation of the solution and why {language} is suitable for this task.
-
-### ASSUMPTIONS
-Bullet list of any assumptions made (or "None")."""
+Provide:
+1. `code`: Clean, well-commented, executable implementation in {language} (no markdown code fences).
+2. `tests`: Self-contained unit tests (for Python, write assert statements or `def test_*` functions that test the code above).
+3. `explanation`: Short explanation of the solution and why {language} is suitable for this task.
+4. `assumptions`: Explicit list of assumptions made."""
 )
 
 REPAIR_PROMPT = ChatPromptTemplate.from_template(
@@ -48,23 +36,7 @@ REPAIR_PROMPT = ChatPromptTemplate.from_template(
 {error_feedback}
 ```
 
-Fix the root cause of the failure. Respond using EXACTLY these four markdown section headers:
-
-### CODE
-```{language}
-# Fixed implementation
-```
-
-### TESTS
-```{language}
-# Updated self-contained unit tests
-```
-
-### EXPLANATION
-Brief explanation of what failed and how you fixed it.
-
-### ASSUMPTIONS
-Bullet list of any assumptions made (or "None")."""
+Fix the root cause of the failure and provide updated `code`, `tests`, `explanation`, and `assumptions`."""
 )
 
 SUGGESTION_PROMPT = ChatPromptTemplate.from_template(

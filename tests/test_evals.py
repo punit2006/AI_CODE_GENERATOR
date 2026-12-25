@@ -8,6 +8,7 @@ from pathlib import Path
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
 
 from agent.schemas import ExecutionResult
 from evals.problems import EVAL_PROBLEMS, EvalProblem
@@ -98,3 +99,60 @@ def test_eval_runner_never_leaks_hidden_tests_and_computes_metrics(tmp_path: Pat
     assert out_file.exists()
     loaded = json.loads(out_file.read_text(encoding="utf-8"))
     assert loaded["summaries"][0]["model"] == "openai/gpt-oss-20b"
+
+
+def test_all_eval_problems_have_valid_reference_and_wrong_solutions():
+    for prob in EVAL_PROBLEMS:
+        assert prob.reference_solution.strip(), f"{prob.id} missing reference_solution"
+        assert prob.wrong_solution.strip(), f"{prob.id} missing wrong_solution"
+        ast.parse(prob.reference_solution)
+        ast.parse(prob.wrong_solution)
+
+
+def test_eval_excludes_sandbox_and_api_errors_from_pass_rate():
+    problems = [
+        EvalProblem(id="p1", title="P1", prompt="p1", hidden_tests="assert True"),
+        EvalProblem(id="p2", title="P2", prompt="p2", hidden_tests="assert True"),
+        EvalProblem(id="p3", title="P3", prompt="p3", hidden_tests="assert True"),
+    ]
+
+    call_idx = 0
+
+    def _flaky_factory(_model):
+        def _call(_inp):
+            nonlocal call_idx
+            call_idx += 1
+            if call_idx == 2:
+                raise RuntimeError("Groq 503")
+            return AIMessage(
+                content="### CODE\n```python\nx=1\n```\n### TESTS\n```python\nassert True\n```\n### EXPLANATION\nOK\n### ASSUMPTIONS\nNone"
+            )
+
+        return RunnableLambda(_call)
+
+    ver_outcomes = iter(
+        [
+            ExecutionResult(status="passed", stdout="ok"),  # p1 agent
+            ExecutionResult(status="passed", stdout="ok"),  # p1 hidden
+            ExecutionResult(status="not_verified", error_summary="E2B down"),  # p3 agent
+            ExecutionResult(status="not_verified", error_summary="E2B down"),  # p3 hidden
+        ]
+    )
+
+    report = run_evals(
+        models=["routed"],
+        problems=problems,
+        api_key="dummy",
+        e2b_api_key="dummy",
+        llm_factory=_flaky_factory,
+        verifier_fn=lambda _c, _t: next(ver_outcomes),
+    )
+
+    s = report.summaries[0]
+    assert s.total_problems == 3
+    assert s.verified_problems == 1
+    assert s.api_error_problems == 1
+    assert s.not_verified_problems == 1
+    # Only p1 was verified and passed -> 100% of verified, NOT 33%!
+    assert s.first_try_pass_rate == 1.0
+    assert s.pass_rate_after_repair == 1.0

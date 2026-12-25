@@ -112,3 +112,41 @@ def test_build_python_test_script_includes_test_runner():
     assert "x = 1" in script
     assert "def test_x():" in script
     assert "test_" in script
+
+
+def test_build_python_test_script_unittest_raises_assertion_error():
+    script = build_python_test_script(
+        "import unittest\ndef add(a, b): return a - b",
+        "class T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(1, 2), 3)",
+    )
+    assert "AssertionError" in script
+    assert "SystemExit" not in script
+
+
+def test_sandbox_execution_timeout_returns_failed():
+    class _TimeoutSandboxInstance:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def run_code(self, code, **kwargs):
+            class TimeoutException(Exception):
+                pass
+
+            raise TimeoutException("timed out")
+
+    class _TimeoutSandboxCls:
+        def create(self, **kwargs):
+            return _TimeoutSandboxInstance()
+
+    res = run_in_e2b_sandbox(
+        "while True: pass",
+        "",
+        e2b_api_key="e2b_dummy",
+        timeout_seconds=5,
+        sandbox_cls=_TimeoutSandboxCls(),
+    )
+    assert res.status == "failed"
+    assert "TimeoutError" in res.error_summary

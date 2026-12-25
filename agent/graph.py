@@ -141,8 +141,12 @@ def _invoke_structured(
                     parsed_obj = StructuredCodeOutput.model_validate(parsed_obj)
                 inp, out, tot = _extract_token_usage(res.get("raw"))
                 return parsed_obj, inp, out, tot
-        except NotImplementedError:
+        except (NotImplementedError, ValueError, TypeError):
             pass
+        except Exception as exc:
+            # Fall back to raw text + Pydantic validation on Groq tool/schema errors
+            if "tool_use_failed" not in str(exc) and "400" not in str(exc):
+                raise
 
     ai_msg = (prompt_template | llm).invoke(variables)
     inp, out, tot = _extract_token_usage(ai_msg)
