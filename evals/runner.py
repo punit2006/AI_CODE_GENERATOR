@@ -94,6 +94,7 @@ def run_evals(
                 verifier_fn=hidden_verifier,
                 e2b_api_key=resolved_e2b,
                 model_name=model_name,
+                enable_routing=False,
             )
 
             first_code = (

@@ -38,6 +38,9 @@ class AgentState(TypedDict, total=False):
     retry_count: int
     max_retries: int
     model_used: str
+    initial_model: str
+    escalation_model: str
+    enable_routing: bool
     latency_ms: float
     input_tokens: int
     output_tokens: int
@@ -164,16 +167,35 @@ def _invoke_structured(
     return validated, inp, out, tot
 
 
+def select_model_for_attempt(
+    retry_count: int,
+    initial_model: str = config.SMALL_MODEL,
+    escalation_model: str = config.LARGE_MODEL,
+    enable_routing: bool = True,
+) -> str:
+    """Route attempt 0 to the small/fast model and retries to the large model."""
+    if enable_routing and retry_count >= 1:
+        return escalation_model
+    return initial_model
+
+
 def build_coding_graph(
     llm_factory: LLMFactory,
     verifier_fn: VerifierFn | None = None,
     model_name: str = config.SMALL_MODEL,
+    escalation_model: str = config.LARGE_MODEL,
+    enable_routing: bool = True,
 ):
     """Build and compile the LangGraph self-correcting generate->verify->repair graph."""
     verifier = verifier_fn or default_unverified_verifier
 
     def generate_node(state: AgentState) -> dict[str, Any]:
-        active_model = state.get("model_used") or model_name
+        active_model = select_model_for_attempt(
+            retry_count=state.get("retry_count", 0),
+            initial_model=state.get("initial_model") or model_name,
+            escalation_model=state.get("escalation_model") or escalation_model,
+            enable_routing=state.get("enable_routing", enable_routing),
+        )
         llm = llm_factory(active_model)
         is_repair = bool(state.get("error_feedback"))
 
@@ -285,6 +307,8 @@ def run_coding_agent(
     verifier_fn: VerifierFn | None = None,
     e2b_api_key: str | None = None,
     model_name: str = config.SMALL_MODEL,
+    escalation_model: str = config.LARGE_MODEL,
+    enable_routing: bool = True,
     on_event: ProgressCallback | None = None,
 ) -> AgentResult:
     """Run the self-correcting coding agent, streaming node updates if on_event is given."""
@@ -296,6 +320,8 @@ def run_coding_agent(
         llm_factory=factory,
         verifier_fn=resolved_verifier,
         model_name=model_name,
+        escalation_model=escalation_model,
+        enable_routing=enable_routing,
     )
 
     initial_state: AgentState = {
@@ -304,6 +330,9 @@ def run_coding_agent(
         "retry_count": 0,
         "max_retries": max_retries,
         "model_used": model_name,
+        "initial_model": model_name,
+        "escalation_model": escalation_model,
+        "enable_routing": enable_routing,
         "attempts": [],
     }
 

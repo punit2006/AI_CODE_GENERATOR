@@ -14,6 +14,7 @@ from codebase_chat.chunker import ZipLoadResult, load_chunks_from_zip
 from codebase_chat.retriever import answer_codebase_question
 
 st.set_page_config(page_title="AI Code Generator", page_icon="💻", layout="wide")
+_tracing_enabled = config.configure_langsmith_tracing()
 st.title("Groq-Powered Self-Correcting Code Agent")
 e2b_api_key = config.get_e2b_api_key()
 sandbox_label = (
@@ -21,8 +22,10 @@ sandbox_label = (
     if e2b_api_key
     else "E2B Sandbox: not configured (Python runs labeled 'not verified')"
 )
+tracing_label = "LangSmith: enabled" if _tracing_enabled else "LangSmith: off"
 st.caption(
-    f"Model: `{config.SMALL_MODEL}` | Max retries: `{config.MAX_RETRIES}` | {sandbox_label}"
+    f"Routing: `{config.SMALL_MODEL}` → `{config.LARGE_MODEL}` on retries | "
+    f"Max retries: `{config.MAX_RETRIES}` | {sandbox_label} | {tracing_label}"
 )
 
 if "run_count" not in st.session_state:

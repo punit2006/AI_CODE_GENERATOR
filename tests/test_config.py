@@ -47,3 +47,19 @@ def test_no_legacy_secret_file_or_myname_reference():
     assert "MYNAME" not in app_src
     assert "MYNAME" not in cfg_src
     assert "llama3-8b-8192" not in app_src
+
+
+def test_langsmith_tracing_off_by_default(monkeypatch):
+    monkeypatch.delenv("LANGSMITH_TRACING", raising=False)
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    assert config.configure_langsmith_tracing() is False
+
+
+def test_langsmith_tracing_enabled_when_configured(monkeypatch):
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "ls_dummy_key")
+    assert config.configure_langsmith_tracing() is True
+    # Reset after test
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    config.configure_langsmith_tracing()

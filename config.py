@@ -77,6 +77,26 @@ def get_e2b_api_key() -> str | None:
     return get_secret("E2B_API_KEY")
 
 
+def configure_langsmith_tracing() -> bool:
+    """Enable LangSmith tracing only if explicitly requested and API key is set.
+
+    Returns True if tracing is active, False otherwise. Never raises if unset.
+    """
+    flag = (get_secret("LANGSMITH_TRACING", "false") or "false").strip().lower()
+    api_key = get_secret("LANGSMITH_API_KEY")
+    if flag in ("true", "1", "yes") and api_key:
+        os.environ["LANGSMITH_TRACING"] = "true"
+        os.environ["LANGCHAIN_TRACING_V2"] = "true"
+        os.environ["LANGSMITH_API_KEY"] = api_key
+        project = get_secret("LANGSMITH_PROJECT", "ai-code-generator") or "ai-code-generator"
+        os.environ["LANGSMITH_PROJECT"] = project
+        return True
+
+    os.environ["LANGSMITH_TRACING"] = "false"
+    os.environ["LANGCHAIN_TRACING_V2"] = "false"
+    return False
+
+
 def validate_input_length(
     text: str,
     max_chars: int,

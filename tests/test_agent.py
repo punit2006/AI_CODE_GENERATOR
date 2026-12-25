@@ -200,3 +200,38 @@ def test_structured_code_output_validation():
         assumptions=["Python 3"],
     )
     assert obj.assumptions_text() == "Python 3"
+
+
+def test_model_routing_escalates_on_retries():
+    import config
+
+    models_called: list[str] = []
+    responses = [
+        AIMessage(content=_make_response("def f(): return 0", "assert f() == 1")),
+        AIMessage(content=_make_response("def f(): return 1", "assert f() == 1")),
+    ]
+    fake_llm = GenericFakeChatModel(messages=iter(responses))
+    outcomes = iter(
+        [
+            ExecutionResult(status="failed", stderr="AssertionError"),
+            ExecutionResult(status="passed", stdout="ok"),
+        ]
+    )
+
+    def spy_factory(model_name: str):
+        models_called.append(model_name)
+        return fake_llm
+
+    result = run_coding_agent(
+        task="Return 1",
+        language="Python",
+        api_key="dummy",
+        llm_factory=spy_factory,
+        verifier_fn=lambda _c, _t: next(outcomes),
+        enable_routing=True,
+    )
+
+    assert result.status == "passed"
+    assert models_called == [config.SMALL_MODEL, config.LARGE_MODEL]
+    assert result.attempts[0].model_used == config.SMALL_MODEL
+    assert result.attempts[1].model_used == config.LARGE_MODEL
