@@ -1,0 +1,74 @@
+"""Application configuration, model constants, and secret resolution."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# Groq production models (llama3-8b-8192 is decommissioned)
+SMALL_MODEL: str = "openai/gpt-oss-20b"
+LARGE_MODEL: str = "openai/gpt-oss-120b"
+DEFAULT_TEMPERATURE: float = 0.0
+
+# Quota, input, and execution limits
+MAX_TASK_CHARS: int = 4000
+MAX_CUSTOM_CHANGE_CHARS: int = 2000
+MAX_LANGUAGE_CHARS: int = 40
+MAX_RETRIES: int = 3
+MAX_RUNS_PER_SESSION: int = 20
+SANDBOX_TIMEOUT_SECONDS: int = 15
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    """Configuration for model selection and inference parameters."""
+
+    small_model: str = SMALL_MODEL
+    large_model: str = LARGE_MODEL
+    temperature: float = DEFAULT_TEMPERATURE
+    max_retries: int = MAX_RETRIES
+
+
+def get_secret(name: str, default: str | None = None) -> str | None:
+    """Resolve a secret from environment variables or Streamlit secrets."""
+    env_val = os.getenv(name)
+    if env_val:
+        return env_val
+
+    try:
+        import streamlit as st
+
+        if name in st.secrets:
+            val = st.secrets[name]
+            return str(val) if val else default
+    except Exception:
+        # Streamlit secrets file may not exist in CLI, CI, or test runs
+        pass
+
+    return default
+
+
+def get_groq_api_key() -> str | None:
+    """Return the configured GROQ_API_KEY, or None if unset."""
+    return get_secret("GROQ_API_KEY")
+
+
+def validate_input_length(
+    text: str,
+    max_chars: int,
+    label: str,
+) -> tuple[bool, str | None]:
+    """Validate that a user text input is non-empty and within character limits."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False, f"{label} cannot be empty."
+    if len(cleaned) > max_chars:
+        return (
+            False,
+            f"{label} exceeds the {max_chars}-character limit ({len(cleaned)} chars).",
+        )
+    return True, None
