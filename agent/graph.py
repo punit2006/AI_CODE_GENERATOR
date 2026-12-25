@@ -11,6 +11,7 @@ from langgraph.graph import END, START, StateGraph
 
 import config
 from agent.prompts import CODE_GEN_PROMPT, REPAIR_PROMPT, SUGGESTION_PROMPT
+from agent.sandbox import run_in_e2b_sandbox
 from agent.schemas import AgentResult, AttemptRecord, ExecutionResult
 
 VerifierFn = Callable[[str, str], ExecutionResult]
@@ -198,10 +199,14 @@ def run_coding_agent(
     max_retries: int = config.MAX_RETRIES,
     llm_factory: LLMFactory | None = None,
     verifier_fn: VerifierFn | None = None,
+    e2b_api_key: str | None = None,
 ) -> AgentResult:
     """Run the self-correcting coding agent and return structured attempt history."""
     factory = llm_factory or _default_llm_factory(api_key)
-    app = build_coding_graph(llm_factory=factory, verifier_fn=verifier_fn)
+    resolved_verifier = verifier_fn or (
+        lambda code, tests: run_in_e2b_sandbox(code, tests, e2b_api_key=e2b_api_key)
+    )
+    app = build_coding_graph(llm_factory=factory, verifier_fn=resolved_verifier)
 
     final_state = app.invoke(
         {

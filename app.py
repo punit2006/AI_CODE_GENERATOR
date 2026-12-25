@@ -10,9 +10,14 @@ from agent.schemas import AgentResult
 
 st.set_page_config(page_title="AI Code Generator", page_icon="💻", layout="wide")
 st.title("Groq-Powered Self-Correcting Code Agent")
+e2b_api_key = config.get_e2b_api_key()
+sandbox_label = (
+    "E2B Sandbox: enabled (internet off, no secrets)"
+    if e2b_api_key
+    else "E2B Sandbox: not configured (Python runs labeled 'not verified')"
+)
 st.caption(
-    f"Model: `{config.SMALL_MODEL}` | Max retries: `{config.MAX_RETRIES}` | "
-    "Python execution: **not verified** (E2B sandbox added in Phase 2)"
+    f"Model: `{config.SMALL_MODEL}` | Max retries: `{config.MAX_RETRIES}` | {sandbox_label}"
 )
 
 if "run_count" not in st.session_state:
@@ -44,6 +49,7 @@ def _run_and_store(task_text: str, lang_text: str, api_key: str) -> None:
         language=lang_text,
         api_key=api_key,
         max_retries=config.MAX_RETRIES,
+        e2b_api_key=config.get_e2b_api_key(),
     )
     st.session_state.agent_result = result
     st.session_state.generated_code = result.final_code

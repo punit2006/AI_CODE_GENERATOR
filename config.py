@@ -57,6 +57,11 @@ def get_groq_api_key() -> str | None:
     return get_secret("GROQ_API_KEY")
 
 
+def get_e2b_api_key() -> str | None:
+    """Return the configured E2B_API_KEY, or None if unset."""
+    return get_secret("E2B_API_KEY")
+
+
 def validate_input_length(
     text: str,
     max_chars: int,
