@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Code Generator — Self-Correcting Agent</title>
+  <style>
+    :root { --bg:#0b1020; --card:#141b33; --border:#273259; --text:#e8ecf8; --muted:#9aa6cc; --accent:#5b8cff; --ok:#22c55e; --bad:#ef4444; --warn:#f59e0b; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
+    header { padding:18px 24px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }
+    header h1 { margin:0; font-size:20px; }
+    .meta { color:var(--muted); font-size:13px; }
+    main { max-width:1100px; margin:20px auto; padding:0 16px; }
+    .tabs { display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap; }
+    .tab-btn { background:var(--card); color:var(--text); border:1px solid var(--border); padding:8px 14px; border-radius:8px; cursor:pointer; }
+    .tab-btn.active { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+    .panel { display:none; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; }
+    .panel.active { display:block; }
+    label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+    textarea, input[type="text"], select { width:100%; background:#0e1428; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:10px; font-family:inherit; }
+    textarea { min-height:110px; resize:vertical; }
+    button.primary { margin-top:12px; background:var(--accent); color:#fff; border:none; padding:10px 16px; border-radius:8px; cursor:pointer; font-weight:600; }
+    button.secondary { margin-top:8px; background:#232e54; color:var(--text); border:1px solid var(--border); padding:8px 12px; border-radius:8px; cursor:pointer; margin-right:8px; }
+    pre { background:#0a0f1f; border:1px solid var(--border); border-radius:8px; padding:12px; overflow-x:auto; font-size:13px; }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; }
+    .passed { background:rgba(34,197,94,.2); color:var(--ok); }
+    .failed { background:rgba(239,68,68,.2); color:var(--bad); }
+    .not_verified { background:rgba(245,158,11,.2); color:var(--warn); }
+    .attempt { border:1px solid var(--border); border-radius:8px; padding:12px; margin-top:10px; background:#0f162d; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; }
+    .row > div { flex:1; min-width:220px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Groq-Powered Self-Correcting Code Agent</h1>
+      <div class="meta" id="health-bar">Checking backend status...</div>
+    </div>
+    <div class="meta" id="quota-bar">Session runs: 0 / 20</div>
+  </header>
+  <main>
+    <div class="tabs">
+      <button class="tab-btn active" onclick="showTab('agent', this)">Code Agent</button>
+      <button class="tab-btn" onclick="showTab('chat', this)">Codebase Chat</button>
+      <button class="tab-btn" onclick="showTab('history', this)">Version History</button>
+      <button class="tab-btn" onclick="showTab('evals', this)">Eval Dashboard</button>
+    </div>
+
+    <section id="agent" class="panel active">
+      <label>Coding Task (max 4000 chars)</label>
+      <textarea id="task" maxlength="4000" placeholder="e.g., Write a Python function merge_intervals(intervals)..."></textarea>
+      <label>Programming Language</label>
+      <input type="text" id="language" maxlength="40" value="Python" />
+      <button class="primary" onclick="runAgent()">Generate &amp; Verify</button>
+      <div id="agent-output" style="margin-top:16px;"></div>
+    </section>
+
+    <section id="chat" class="panel">
+      <label>Upload Repository .zip (max 5 MB, secrets skipped)</label>
+      <input type="file" id="zip-file" accept=".zip" />
+      <label>Question about the codebase</label>
+      <textarea id="chat-question" maxlength="1500" placeholder="How does authentication work?"></textarea>
+      <button class="primary" onclick="askCodebase()">Ask Codebase</button>
+      <div id="chat-output" style="margin-top:16px;"></div>
+    </section>
+
+    <section id="history" class="panel">
+      <div id="history-content">No versions recorded yet.</div>
+    </section>
+
+    <section id="evals" class="panel">
+      <button class="secondary" onclick="loadEvals()">Refresh Eval Results</button>
+      <div id="evals-output" style="margin-top:12px;"></div>
+    </section>
+  </main>
+
+  <script>
+    let runCount = 0;
+    const MAX_RUNS = 20;
+    const versions = [];
+    let currentCode = "", currentTask = "", currentLang = "Python";
+
+    function showTab(id, btn) {
+      document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+      document.getElementById(id).classList.add("active");
+      btn.classList.add("active");
+      if (id === "history") renderHistory();
+      if (id === "evals") loadEvals();
+    }
+
+    function esc(s) {
+      return String(s || "").replace(/[&<>]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;" }[c]));
+    }
+
+    function bumpQuota() {
+      if (runCount >= MAX_RUNS) { alert("Session run limit (20) reached."); return false; }
+      runCount++;
+      document.getElementById("quota-bar").textContent = `Session runs: ${runCount} / ${MAX_RUNS}`;
+      return true;
+    }
+
+    function recordVersion(source, task, lang, code, status) {
+      versions.push({ id: versions.length + 1, source, task, lang, code, status, ts: new Date().toISOString() });
+    }
+
+    async function checkHealth() {
+      try {
+        const r = await fetch("/api/health");
+        const d = await r.json();
+        document.getElementById("health-bar").textContent =
+          `Routing: ${d.models.small} -> ${d.models.large} | E2B: ${d.e2b_configured ? "enabled" : "not configured"} | LangSmith: ${d.langsmith_enabled ? "on" : "off"}`;
+      } catch { document.getElementById("health-bar").textContent = "API unavailable"; }
+    }
+
+    async function runAgent(overrideTask = null, source = "agent") {
+      const task = overrideTask ?? document.getElementById("task").value.trim();
+      const language = document.getElementById("language").value.trim();
+      if (!task || !language) return alert("Enter both task and language.");
+      if (!bumpQuota()) return;
+
+      const out = document.getElementById("agent-output");
+      out.innerHTML = "<p>Running LangGraph agent...</p>";
+      const r = await fetch("/api/generate", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ task, language })
+      });
+      const d = await r.json();
+      if (!r.ok) { out.innerHTML = `<pre>${esc(d.detail || JSON.stringify(d))}</pre>`; return; }
+
+      currentCode = d.final_code; currentTask = task; currentLang = language;
+      recordVersion(source, task, language, d.final_code, d.status);
+
+      const label = d.status === "not_verified" ? "not verified" : d.status.toUpperCase();
+      let html = `<h3>Final Code <span class="badge ${d.status}">${label}</span></h3><pre>${esc(d.final_code)}</pre>`;
+      if (d.final_tests) html += `<h4>Tests</h4><pre>${esc(d.final_tests)}</pre>`;
+      if (d.explanation) html += `<p><strong>Explanation:</strong> ${esc(d.explanation)}</p>`;
+      if (d.assumptions) html += `<p><strong>Assumptions:</strong> ${esc(d.assumptions)}</p>`;
+      html += `<div>
+        <button class="secondary" onclick="getSuggestions()">Get Suggestions</button>
+        <button class="secondary" onclick="customChange()">Request Custom Change</button>
+        <button class="secondary" onclick="manualEdit()">Edit Manually</button>
+      </div><div id="extra-actions"></div><h4>Attempts (${d.attempts.length})</h4>`;
+
+      for (const a of d.attempts) {
+        const alabel = a.verification.status === "not_verified" ? "not verified" : a.verification.status.toUpperCase();
+        html += `<div class="attempt"><strong>Attempt ${a.attempt_number}</strong> (${esc(a.model_used)}) <span class="badge ${a.verification.status}">${alabel}</span>
+          <pre>${esc(a.code)}</pre>
+          ${a.verification.stderr || a.verification.error_summary ? `<pre>${esc(a.verification.stderr || a.verification.error_summary)}</pre>` : ""}
+        </div>`;
+      }
+      out.innerHTML = html;
+    }
+
+    async function getSuggestions() {
+      if (!bumpQuota()) return;
+      const r = await fetch("/api/suggestions", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ task: currentTask, language: currentLang, code: currentCode })
+      });
+      const d = await r.json();
+      if (!r.ok) return alert(d.detail || "Error");
+      window._lastSuggestions = d.suggestions;
+      document.getElementById("extra-actions").innerHTML =
+        `<h4>Suggestions</h4><pre>${esc(d.suggestions)}</pre><button class="primary" onclick="applySuggestions()">Regenerate with Suggestions</button>`;
+    }
+
+    function applySuggestions() {
+      runAgent(`${currentTask}\n\nIncorporate these suggestions:\n${window._lastSuggestions}`, "suggestions");
+    }
+
+    function customChange() {
+      const chg = prompt("Describe the change you want the model to make:");
+      if (chg) runAgent(`${currentTask}\n\nUpdate Request: ${chg}`, "custom_change");
+    }
+
+    function manualEdit() {
+      document.getElementById("extra-actions").innerHTML =
+        `<label>Edit Code</label><textarea id="manual-box">${esc(currentCode)}</textarea><button class="primary" onclick="saveManual()">Save Edit</button>`;
+    }
+
+    function saveManual() {
+      currentCode = document.getElementById("manual-box").value;
+      recordVersion("manual_edit", currentTask, currentLang, currentCode, "not_verified");
+      alert("Saved manual edit to Version History.");
+    }
+
+    async function askCodebase() {
+      const file = document.getElementById("zip-file").files[0];
+      const q = document.getElementById("chat-question").value.trim();
+      if (!file || !q) return alert("Select a .zip file and enter a question.");
+      if (!bumpQuota()) return;
+      const fd = new FormData(); fd.append("file", file); fd.append("question", q);
+      const out = document.getElementById("chat-output");
+      out.innerHTML = "<p>Indexing zip and answering...</p>";
+      const r = await fetch("/api/codebase/chat", { method: "POST", body: fd });
+      const d = await r.json();
+      if (!r.ok) { out.innerHTML = `<pre>${esc(d.detail || JSON.stringify(d))}</pre>`; return; }
+      out.innerHTML = `<h3>Answer</h3><pre>${esc(d.answer)}</pre>
+        <p class="meta">Indexed: ${d.indexed_files.length} files | Skipped: ${d.skipped_files.length} files</p>
+        <h4>Files &amp; Chunks Used</h4>` +
+        d.files_used.map(c => `<div class="attempt"><strong>${esc(c.file_path)}</strong> — ${esc(c.symbol_name)} (lines ${c.start_line}-${c.end_line})<pre>${esc(c.content)}</pre></div>`).join("");
+    }
+
+    async function renderHistory() {
+      const el = document.getElementById("history-content");
+      if (!versions.length) { el.innerHTML = "No versions recorded yet."; return; }
+      const opts = versions.map(v => `<option value="${v.id}">v${v.id} (${esc(v.source)}, ${esc(v.status)})</option>`).join("");
+      el.innerHTML = `<div class="row">
+        <div><label>From</label><select id="v-from">${opts}</select></div>
+        <div><label>To</label><select id="v-to">${opts}</select></div>
+      </div>
+      <button class="secondary" onclick="showDiff()">Show Diff</button>
+      <button class="secondary" onclick="rollback()">Rollback to 'From'</button>
+      <pre id="diff-out" style="margin-top:12px;">Select two versions and click Show Diff.</pre>`;
+      document.getElementById("v-to").value = String(versions.length);
+    }
+
+    async function showDiff() {
+      const a = versions.find(v => v.id == document.getElementById("v-from").value);
+      const b = versions.find(v => v.id == document.getElementById("v-to").value);
+      const r = await fetch("/api/diff", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ old_code: a.code, new_code: b.code, from_label: `v${a.id}`, to_label: `v${b.id}` })
+      });
+      const d = await r.json();
+      document.getElementById("diff-out").textContent = d.diff;
+    }
+
+    function rollback() {
+      const v = versions.find(x => x.id == document.getElementById("v-from").value);
+      currentCode = v.code; currentTask = v.task; currentLang = v.lang;
+      recordVersion(`rollback_to_v${v.id}`, v.task, v.lang, v.code, v.status);
+      renderHistory();
+      alert(`Rolled back to v${v.id}.`);
+    }
+
+    async function loadEvals() {
+      const r = await fetch("/api/evals");
+      const d = await r.json();
+      const el = document.getElementById("evals-output");
+      if (!d.available) { el.innerHTML = `<p>${esc(d.message)}</p>`; return; }
+      el.innerHTML = `<pre>${esc(JSON.stringify(d.summaries, null, 2))}</pre>`;
+    }
+
+    checkHealth();
+  </script>
+</body>
+</html>

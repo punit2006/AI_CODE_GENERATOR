@@ -113,6 +113,18 @@ Once generated, `evals/results.json` is automatically visualized in the **Eval D
 
 ---
 
+## Deploying to Vercel
+
+This repository includes a Vercel-ready **FastAPI serverless backend** ([api/index.py](api/index.py)), a **static web UI** ([public/index.html](public/index.html)), and [vercel.json](vercel.json).
+
+1. Push this repository to GitHub (make sure you have cleaned git history of any old committed secrets first).
+2. Import the repository in [vercel.com/new](https://vercel.com/new).
+3. Under **Environment Variables**, add:
+   - `GROQ_API_KEY` *(required)*
+   - `E2B_API_KEY` *(recommended for Python sandbox verification)*
+   - `LANGSMITH_TRACING` = `false` *(or `true` with `LANGSMITH_API_KEY`)*
+4. Click **Deploy**.
+
 ## Deploying to Streamlit Community Cloud
 
 1. Push this repository to GitHub (make sure you have cleaned git history of any old committed secrets first).

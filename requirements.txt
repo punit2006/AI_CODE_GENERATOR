@@ -1,4 +1,6 @@
 streamlit==1.69.0
+fastapi==0.168.5
+python-multipart==0.0.37
 langchain-groq==0.3.8
 langchain-core==0.3.86
 langgraph==0.3.18
