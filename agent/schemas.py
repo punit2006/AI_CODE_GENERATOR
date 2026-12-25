@@ -1,0 +1,44 @@
+"""Pydantic data models for agent execution, attempts, and results."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+VerificationStatus = Literal["passed", "failed", "not_verified"]
+
+
+class ExecutionResult(BaseModel):
+    """Result of running generated code and tests in an isolated verifier."""
+
+    status: VerificationStatus = "not_verified"
+    stdout: str = ""
+    stderr: str = ""
+    error_summary: str = ""
+
+
+class AttemptRecord(BaseModel):
+    """Single generation or repair attempt recorded by the LangGraph loop."""
+
+    attempt_number: int = Field(ge=1)
+    model_used: str
+    code: str
+    tests: str = ""
+    explanation: str = ""
+    assumptions: str = ""
+    verification: ExecutionResult
+
+
+class AgentResult(BaseModel):
+    """Final output returned by the self-correcting coding agent."""
+
+    task: str
+    language: str
+    final_code: str
+    final_tests: str = ""
+    explanation: str = ""
+    assumptions: str = ""
+    status: VerificationStatus = "not_verified"
+    attempts: list[AttemptRecord] = Field(default_factory=list)
+    total_retries: int = 0

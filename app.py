@@ -1,18 +1,18 @@
-"""Streamlit UI for the Groq-powered AI Code Generator."""
+"""Streamlit UI for the self-correcting LangGraph AI Code Generator."""
 
 from __future__ import annotations
 
 import streamlit as st
-from langchain_core.output_parsers import StrOutputParser
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_groq import ChatGroq
 
 import config
+from agent.graph import generate_suggestions, run_coding_agent
+from agent.schemas import AgentResult
 
 st.set_page_config(page_title="AI Code Generator", page_icon="💻", layout="wide")
-st.title("Groq-Powered Code Generator")
+st.title("Groq-Powered Self-Correcting Code Agent")
 st.caption(
-    f"Model: `{config.SMALL_MODEL}` | Execution status: **not verified** (sandbox added in Phase 2)"
+    f"Model: `{config.SMALL_MODEL}` | Max retries: `{config.MAX_RETRIES}` | "
+    "Python execution: **not verified** (E2B sandbox added in Phase 2)"
 )
 
 if "run_count" not in st.session_state:
@@ -29,43 +29,58 @@ def _can_run() -> bool:
     return True
 
 
-def _build_chains(api_key: str):
-    llm = ChatGroq(
-        temperature=config.DEFAULT_TEMPERATURE,
-        model=config.SMALL_MODEL,
+def _status_label(status: str) -> str:
+    if status == "passed":
+        return "PASSED"
+    if status == "failed":
+        return "FAILED"
+    return "not verified"
+
+
+def _run_and_store(task_text: str, lang_text: str, api_key: str) -> None:
+    st.session_state.run_count += 1
+    result = run_coding_agent(
+        task=task_text,
+        language=lang_text,
         api_key=api_key,
+        max_retries=config.MAX_RETRIES,
     )
-    parser = StrOutputParser()
+    st.session_state.agent_result = result
+    st.session_state.generated_code = result.final_code
+    st.session_state.task = task_text
+    st.session_state.language = lang_text
+    st.session_state.pop("suggestions", None)
 
-    code_prompt = ChatPromptTemplate.from_template(
-        """You are an expert programmer AI tasked with generating clean, efficient, and well-commented code in {language}.
 
-**Task:** {task}
-
-**Instructions:**
-- Write efficient, readable code with meaningful comments.
-- Ensure it can be executed without errors.
-- Provide sample output for the code if applicable.
-- If assumptions are made, list them as comments.
-- End with a short explanation of why {language} is suitable for this task.
-- Give 2 points about possible improvements in the program."""
-    )
-
-    suggestion_prompt = ChatPromptTemplate.from_template(
-        """You are an expert code reviewer AI.
-
-Task: {task}
-Language: {language}
-
-Current generated code:
-```{language}
-{code}
-```
-
-Provide concise, actionable improvement suggestions."""
-    )
-
-    return code_prompt | llm | parser, suggestion_prompt | llm | parser
+def _render_attempts(result: AgentResult) -> None:
+    if not result.attempts:
+        return
+    st.subheader(f"Agent Attempts ({len(result.attempts)})")
+    for attempt in result.attempts:
+        badge = _status_label(attempt.verification.status)
+        title = (
+            f"Attempt {attempt.attempt_number} — {badge} "
+            f"(model: `{attempt.model_used}`)"
+        )
+        with st.expander(title, expanded=(attempt.attempt_number == len(result.attempts))):
+            lang = result.language.lower()
+            st.markdown("**Code**")
+            st.code(attempt.code, language=lang)
+            if attempt.tests:
+                st.markdown("**Generated Tests**")
+                st.code(attempt.tests, language=lang)
+            if attempt.explanation:
+                st.markdown(f"**Explanation:** {attempt.explanation}")
+            if attempt.assumptions:
+                st.markdown(f"**Assumptions:** {attempt.assumptions}")
+            if attempt.verification.stdout:
+                st.markdown("**Stdout**")
+                st.code(attempt.verification.stdout, language="text")
+            if attempt.verification.stderr or attempt.verification.error_summary:
+                st.markdown("**Verification Note / Error Feedback**")
+                st.warning(
+                    attempt.verification.stderr or attempt.verification.error_summary
+                )
 
 
 with st.sidebar:
@@ -90,8 +105,6 @@ if not groq_api_key:
         "GROQ_API_KEY not found. Set it in `.env`, environment variables, or Streamlit secrets."
     )
 else:
-    code_chain, suggestion_chain = _build_chains(groq_api_key)
-
     if st.button("Generate Code", key="generate_initial_code_button"):
         ok_task, err_task = config.validate_input_length(
             task, config.MAX_TASK_CHARS, "Task"
@@ -104,20 +117,20 @@ else:
         elif not ok_lang:
             st.warning(err_lang)
         elif _can_run():
-            with st.spinner("Generating code..."):
-                st.session_state.run_count += 1
-                generated_code = code_chain.invoke({"task": task, "language": language})
-                st.session_state.generated_code = generated_code
-                st.session_state.task = task
-                st.session_state.language = language
-                st.session_state.pop("suggestions", None)
+            with st.spinner("Running self-correcting agent..."):
+                _run_and_store(task, language, groq_api_key)
 
     if "generated_code" in st.session_state:
-        st.subheader("Current Code (not verified):")
+        result: AgentResult | None = st.session_state.get("agent_result")
+        status_text = _status_label(result.status) if result else "not verified"
+        st.subheader(f"Current Code ({status_text}):")
         st.code(
             st.session_state.generated_code,
             language=st.session_state.language.lower(),
         )
+
+        if result is not None:
+            _render_attempts(result)
 
         st.subheader("Choose your next action:")
         option = st.radio(
@@ -137,12 +150,11 @@ else:
             if "suggestions" not in st.session_state and _can_run():
                 with st.spinner("Generating suggestions..."):
                     st.session_state.run_count += 1
-                    st.session_state.suggestions = suggestion_chain.invoke(
-                        {
-                            "code": st.session_state.generated_code,
-                            "language": st.session_state.language,
-                            "task": st.session_state.task,
-                        }
+                    st.session_state.suggestions = generate_suggestions(
+                        task=st.session_state.task,
+                        language=st.session_state.language,
+                        code=st.session_state.generated_code,
+                        api_key=groq_api_key,
                     )
             if "suggestions" in st.session_state:
                 st.subheader("Suggested Improvements:")
@@ -156,20 +168,15 @@ else:
                         f"Incorporate the following suggestions:\n"
                         f"{st.session_state.suggestions}"
                     )
-                    with st.spinner("Generating updated code..."):
-                        st.session_state.run_count += 1
-                        st.session_state.generated_code = code_chain.invoke(
-                            {"task": updated_task, "language": st.session_state.language}
+                    with st.spinner("Regenerating code with suggestions..."):
+                        _run_and_store(
+                            updated_task, st.session_state.language, groq_api_key
                         )
-                        st.session_state.task = updated_task
-                        st.session_state.pop("suggestions", None)
-                    st.subheader("Updated Code:")
-                    st.code(
-                        st.session_state.generated_code,
-                        language=st.session_state.language.lower(),
-                    )
+                    st.rerun()
             else:
-                st.warning("Please get suggestions first before generating code with suggestions.")
+                st.warning(
+                    "Please get suggestions first before generating code with suggestions."
+                )
 
         elif option == "Edit the code manually":
             st.subheader("Edit the code below:")
@@ -208,18 +215,8 @@ else:
                     st.warning(err_lang)
                 elif _can_run():
                     with st.spinner("Generating new code..."):
-                        st.session_state.run_count += 1
-                        st.session_state.generated_code = code_chain.invoke(
-                            {"task": new_task, "language": new_language}
-                        )
-                        st.session_state.task = new_task
-                        st.session_state.language = new_language
-                        st.session_state.pop("suggestions", None)
-                    st.subheader("Newly Generated Code:")
-                    st.code(
-                        st.session_state.generated_code,
-                        language=st.session_state.language.lower(),
-                    )
+                        _run_and_store(new_task, new_language, groq_api_key)
+                    st.rerun()
 
         elif option == "Let the model make a change you define":
             st.subheader("Request a Custom Change:")
@@ -239,17 +236,10 @@ else:
                         f"{st.session_state.task}\n\nUpdate Request: {custom_change}"
                     )
                     with st.spinner("Applying custom change..."):
-                        st.session_state.run_count += 1
-                        st.session_state.generated_code = code_chain.invoke(
-                            {"task": updated_task, "language": st.session_state.language}
+                        _run_and_store(
+                            updated_task, st.session_state.language, groq_api_key
                         )
-                        st.session_state.task = updated_task
-                        st.session_state.pop("suggestions", None)
-                    st.subheader("Code with Custom Change:")
-                    st.code(
-                        st.session_state.generated_code,
-                        language=st.session_state.language.lower(),
-                    )
+                    st.rerun()
 
         elif option == "Exit/Final Code":
             st.subheader("Final Code Output:")
