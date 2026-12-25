@@ -9,6 +9,12 @@ import streamlit as st
 
 import config
 from agent.graph import generate_suggestions, run_coding_agent
+from agent.history import (
+    CodeVersion,
+    compute_unified_diff,
+    record_version,
+    rollback_to_version,
+)
 from agent.schemas import AgentResult
 from codebase_chat.chunker import ZipLoadResult, load_chunks_from_zip
 from codebase_chat.retriever import answer_codebase_question
@@ -30,6 +36,8 @@ st.caption(
 
 if "run_count" not in st.session_state:
     st.session_state.run_count = 0
+if "version_history" not in st.session_state:
+    st.session_state.version_history = []
 
 
 def _can_run() -> bool:
@@ -50,7 +58,12 @@ def _status_label(status: str) -> str:
     return "not verified"
 
 
-def _run_and_store(task_text: str, lang_text: str, api_key: str) -> None:
+def _run_and_store(
+    task_text: str,
+    lang_text: str,
+    api_key: str,
+    source: str = "agent",
+) -> None:
     st.session_state.run_count += 1
     with st.status("Running self-correcting agent...", expanded=True) as status_box:
         def _on_progress(node_name: str, update: dict) -> None:
@@ -86,6 +99,14 @@ def _run_and_store(task_text: str, lang_text: str, api_key: str) -> None:
     st.session_state.generated_code = result.final_code
     st.session_state.task = task_text
     st.session_state.language = lang_text
+    st.session_state.version_history = record_version(
+        st.session_state.version_history,
+        source=source,
+        task=task_text,
+        language=lang_text,
+        code=result.final_code,
+        status=result.status,
+    )
     st.session_state.pop("suggestions", None)
 
 
@@ -245,12 +266,77 @@ def _render_codebase_chat_tab(groq_api_key: str | None) -> None:
                     st.code(chunk.content, language="python" if chunk.file_path.endswith(".py") else "text")
 
 
-tab_agent, tab_chat, tab_evals = st.tabs(
-    ["Code Agent", "Codebase Chat", "Eval Dashboard"]
+def _render_version_history_tab() -> None:
+    st.subheader("Session Version History & Diffs")
+    versions: list[CodeVersion] = st.session_state.get("version_history", [])
+    if not versions:
+        st.info("No versions recorded yet. Generate or edit code to create history.")
+        return
+
+    labels = {
+        v.version_id: f"v{v.version_id} | {v.source} | {v.language} | {_status_label(v.status)} | {v.timestamp_utc}"
+        for v in versions
+    }
+    ids = [v.version_id for v in versions]
+
+    col1, col2 = st.columns(2)
+    with col1:
+        from_id = st.selectbox(
+            "Compare from:",
+            options=ids,
+            index=max(0, len(ids) - 2),
+            format_func=lambda vid: labels[vid],
+            key="diff_from_version",
+        )
+    with col2:
+        to_id = st.selectbox(
+            "Compare to:",
+            options=ids,
+            index=len(ids) - 1,
+            format_func=lambda vid: labels[vid],
+            key="diff_to_version",
+        )
+
+    from_ver = next(v for v in versions if v.version_id == from_id)
+    to_ver = next(v for v in versions if v.version_id == to_id)
+
+    st.markdown("**Unified Diff**")
+    diff_text = compute_unified_diff(
+        from_ver.code,
+        to_ver.code,
+        from_label=f"v{from_ver.version_id}",
+        to_label=f"v{to_ver.version_id}",
+    )
+    st.code(diff_text, language="diff")
+
+    st.markdown("**Rollback**")
+    rollback_id = st.selectbox(
+        "Select version to restore:",
+        options=ids,
+        index=len(ids) - 1,
+        format_func=lambda vid: labels[vid],
+        key="rollback_target_version",
+    )
+    if st.button("Rollback to Selected Version", key="rollback_btn"):
+        restored, updated = rollback_to_version(versions, rollback_id)
+        st.session_state.version_history = updated
+        st.session_state.generated_code = restored.code
+        st.session_state.task = restored.task
+        st.session_state.language = restored.language
+        st.session_state.pop("suggestions", None)
+        st.success(f"Rolled back to v{rollback_id} (recorded as v{restored.version_id}).")
+        st.rerun()
+
+
+tab_agent, tab_chat, tab_history, tab_evals = st.tabs(
+    ["Code Agent", "Codebase Chat", "Version History", "Eval Dashboard"]
 )
 
 with tab_chat:
     _render_codebase_chat_tab(groq_api_key)
+
+with tab_history:
+    _render_version_history_tab()
 
 with tab_evals:
     _render_eval_dashboard()
@@ -337,7 +423,10 @@ def _render_code_agent_tab(groq_api_key: str | None) -> None:
                     )
                     with st.spinner("Regenerating code with suggestions..."):
                         _run_and_store(
-                            updated_task, st.session_state.language, groq_api_key
+                            updated_task,
+                            st.session_state.language,
+                            groq_api_key,
+                            source="suggestions",
                         )
                     st.rerun()
             else:
@@ -355,6 +444,14 @@ def _render_code_agent_tab(groq_api_key: str | None) -> None:
             )
             if st.button("Apply Manual Edits"):
                 st.session_state.generated_code = edited_code
+                st.session_state.version_history = record_version(
+                    st.session_state.version_history,
+                    source="manual_edit",
+                    task=st.session_state.task,
+                    language=st.session_state.language,
+                    code=edited_code,
+                    status="not_verified",
+                )
                 st.success("Code updated with your manual changes.")
 
         elif option == "Generate another code":
@@ -404,7 +501,10 @@ def _render_code_agent_tab(groq_api_key: str | None) -> None:
                     )
                     with st.spinner("Applying custom change..."):
                         _run_and_store(
-                            updated_task, st.session_state.language, groq_api_key
+                            updated_task,
+                            st.session_state.language,
+                            groq_api_key,
+                            source="custom_change",
                         )
                     st.rerun()
 
