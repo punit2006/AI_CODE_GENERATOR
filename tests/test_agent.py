@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
 
 from agent.graph import generate_suggestions, parse_sections, run_coding_agent
-from agent.schemas import ExecutionResult
+from agent.schemas import ExecutionResult, StructuredCodeOutput
 
 
 def _make_response(code: str, tests: str, explanation: str = "Clean.", assumptions: str = "None") -> str:
@@ -155,3 +156,47 @@ def test_generate_suggestions_with_mock_llm():
         llm_factory=lambda _model: fake_llm,
     )
     assert "type hints" in out
+
+
+def test_structured_output_and_streaming_events():
+    class _StructuredFakeLLM:
+        def with_structured_output(self, schema, include_raw=False):
+            def _call(_prompt_value):
+                parsed = schema(
+                    code="def sq(x): return x * x",
+                    tests="assert sq(3) == 9",
+                    explanation="Squares x",
+                    assumptions=["Numeric input"],
+                )
+                raw = AIMessage(
+                    content="{}",
+                    usage_metadata={"input_tokens": 10, "output_tokens": 20, "total_tokens": 30},
+                )
+                return {"raw": raw, "parsed": parsed} if include_raw else parsed
+
+            return RunnableLambda(_call)
+
+    events: list[str] = []
+    result = run_coding_agent(
+        task="Square a number",
+        language="Python",
+        api_key="dummy",
+        llm_factory=lambda _m: _StructuredFakeLLM(),
+        verifier_fn=lambda _c, _t: ExecutionResult(status="passed", stdout="ok"),
+        on_event=lambda node, _upd: events.append(node),
+    )
+
+    assert result.status == "passed"
+    assert result.assumptions == "Numeric input"
+    assert result.attempts[0].total_tokens == 30
+    assert events == ["generate", "verify"]
+
+
+def test_structured_code_output_validation():
+    obj = StructuredCodeOutput(
+        code="print(1)",
+        tests="assert True",
+        explanation="Prints 1",
+        assumptions=["Python 3"],
+    )
+    assert obj.assumptions_text() == "Python 3"

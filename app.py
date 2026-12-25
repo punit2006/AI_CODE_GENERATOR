@@ -49,13 +49,36 @@ def _status_label(status: str) -> str:
 
 def _run_and_store(task_text: str, lang_text: str, api_key: str) -> None:
     st.session_state.run_count += 1
-    result = run_coding_agent(
-        task=task_text,
-        language=lang_text,
-        api_key=api_key,
-        max_retries=config.MAX_RETRIES,
-        e2b_api_key=config.get_e2b_api_key(),
-    )
+    with st.status("Running self-correcting agent...", expanded=True) as status_box:
+        def _on_progress(node_name: str, update: dict) -> None:
+            if node_name == "generate":
+                st.write(
+                    f"Generated code & tests using `{update.get('model_used', config.SMALL_MODEL)}` "
+                    f"({update.get('latency_ms', 0.0):.0f} ms)"
+                )
+            elif node_name == "verify":
+                st.write(
+                    f"Verification result: **{_status_label(update.get('status', 'not_verified'))}**"
+                )
+            elif node_name == "prepare_repair":
+                st.write(
+                    f"Scheduling repair retry #{update.get('retry_count', 1)}..."
+                )
+
+        result = run_coding_agent(
+            task=task_text,
+            language=lang_text,
+            api_key=api_key,
+            max_retries=config.MAX_RETRIES,
+            e2b_api_key=config.get_e2b_api_key(),
+            on_event=_on_progress,
+        )
+        final_state = "complete" if result.status != "failed" else "error"
+        status_box.update(
+            label=f"Agent finished — {_status_label(result.status)} ({len(result.attempts)} attempt(s))",
+            state=final_state,
+        )
+
     st.session_state.agent_result = result
     st.session_state.generated_code = result.final_code
     st.session_state.task = task_text
@@ -259,8 +282,7 @@ def _render_code_agent_tab(groq_api_key: str | None) -> None:
         elif not ok_lang:
             st.warning(err_lang)
         elif _can_run():
-            with st.spinner("Running self-correcting agent..."):
-                _run_and_store(task, language, groq_api_key)
+            _run_and_store(task, language, groq_api_key)
 
     if "generated_code" in st.session_state:
         result: AgentResult | None = st.session_state.get("agent_result")

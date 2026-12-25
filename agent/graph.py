@@ -13,10 +13,16 @@ from langgraph.graph import END, START, StateGraph
 import config
 from agent.prompts import CODE_GEN_PROMPT, REPAIR_PROMPT, SUGGESTION_PROMPT
 from agent.sandbox import run_in_e2b_sandbox
-from agent.schemas import AgentResult, AttemptRecord, ExecutionResult
+from agent.schemas import (
+    AgentResult,
+    AttemptRecord,
+    ExecutionResult,
+    StructuredCodeOutput,
+)
 
 VerifierFn = Callable[[str, str], ExecutionResult]
 LLMFactory = Callable[[str], Any]
+ProgressCallback = Callable[[str, dict[str, Any]], None]
 
 
 class AgentState(TypedDict, total=False):
@@ -114,6 +120,50 @@ def _extract_token_usage(ai_msg: Any) -> tuple[int, int, int]:
     return 0, 0, 0
 
 
+def _invoke_structured(
+    llm: Any,
+    prompt_template: Any,
+    variables: dict[str, Any],
+) -> tuple[StructuredCodeOutput, int, int, int]:
+    """Invoke LLM with Pydantic StructuredCodeOutput, falling back to section parsing."""
+    if hasattr(llm, "with_structured_output"):
+        try:
+            structured_llm = llm.with_structured_output(
+                StructuredCodeOutput, include_raw=True
+            )
+            res = (prompt_template | structured_llm).invoke(variables)
+            if isinstance(res, dict) and res.get("parsed") is not None:
+                parsed_obj = res["parsed"]
+                if not isinstance(parsed_obj, StructuredCodeOutput):
+                    parsed_obj = StructuredCodeOutput.model_validate(parsed_obj)
+                inp, out, tot = _extract_token_usage(res.get("raw"))
+                return parsed_obj, inp, out, tot
+        except NotImplementedError:
+            pass
+
+    ai_msg = (prompt_template | llm).invoke(variables)
+    inp, out, tot = _extract_token_usage(ai_msg)
+    raw = getattr(ai_msg, "content", str(ai_msg))
+    sections = parse_sections(raw)
+    assumptions_raw = sections.get("assumptions", "").strip()
+    assumptions_list = (
+        [
+            line.lstrip("-*• ").strip()
+            for line in assumptions_raw.splitlines()
+            if line.strip() and line.strip().lower() != "none"
+        ]
+        if assumptions_raw
+        else []
+    )
+    validated = StructuredCodeOutput(
+        code=sections["code"] or raw.strip() or "# empty",
+        tests=sections["tests"],
+        explanation=sections["explanation"],
+        assumptions=assumptions_list,
+    )
+    return validated, inp, out, tot
+
+
 def build_coding_graph(
     llm_factory: LLMFactory,
     verifier_fn: VerifierFn | None = None,
@@ -129,34 +179,33 @@ def build_coding_graph(
 
         t0 = time.perf_counter()
         if is_repair:
-            chain = REPAIR_PROMPT | llm
-            ai_msg = chain.invoke(
+            structured, inp_tok, out_tok, tot_tok = _invoke_structured(
+                llm,
+                REPAIR_PROMPT,
                 {
                     "task": state["task"],
                     "language": state["language"],
                     "code": state.get("code", ""),
                     "tests": state.get("tests", ""),
                     "error_feedback": state.get("error_feedback", ""),
-                }
+                },
             )
         else:
-            chain = CODE_GEN_PROMPT | llm
-            ai_msg = chain.invoke(
+            structured, inp_tok, out_tok, tot_tok = _invoke_structured(
+                llm,
+                CODE_GEN_PROMPT,
                 {
                     "task": state["task"],
                     "language": state["language"],
-                }
+                },
             )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        inp_tok, out_tok, tot_tok = _extract_token_usage(ai_msg)
-        raw = getattr(ai_msg, "content", str(ai_msg))
 
-        parsed = parse_sections(raw)
         return {
-            "code": parsed["code"],
-            "tests": parsed["tests"],
-            "explanation": parsed["explanation"],
-            "assumptions": parsed["assumptions"],
+            "code": structured.code,
+            "tests": structured.tests,
+            "explanation": structured.explanation,
+            "assumptions": structured.assumptions_text(),
             "model_used": active_model,
             "latency_ms": elapsed_ms,
             "input_tokens": inp_tok,
@@ -236,8 +285,9 @@ def run_coding_agent(
     verifier_fn: VerifierFn | None = None,
     e2b_api_key: str | None = None,
     model_name: str = config.SMALL_MODEL,
+    on_event: ProgressCallback | None = None,
 ) -> AgentResult:
-    """Run the self-correcting coding agent and return structured attempt history."""
+    """Run the self-correcting coding agent, streaming node updates if on_event is given."""
     factory = llm_factory or _default_llm_factory(api_key)
     resolved_verifier = verifier_fn or (
         lambda code, tests: run_in_e2b_sandbox(code, tests, e2b_api_key=e2b_api_key)
@@ -248,16 +298,22 @@ def run_coding_agent(
         model_name=model_name,
     )
 
-    final_state = app.invoke(
-        {
-            "task": task,
-            "language": language,
-            "retry_count": 0,
-            "max_retries": max_retries,
-            "model_used": model_name,
-            "attempts": [],
-        }
-    )
+    initial_state: AgentState = {
+        "task": task,
+        "language": language,
+        "retry_count": 0,
+        "max_retries": max_retries,
+        "model_used": model_name,
+        "attempts": [],
+    }
+
+    final_state: dict[str, Any] = dict(initial_state)
+    for event in app.stream(initial_state, stream_mode="updates"):
+        for node_name, update in event.items():
+            if isinstance(update, dict):
+                final_state.update(update)
+                if on_event is not None:
+                    on_event(node_name, update)
 
     return AgentResult(
         task=task,
